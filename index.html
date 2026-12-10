@@ -1,0 +1,748 @@
+<!DOCTYPE html>
+<html lang="et">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>3D märklaudade laskmine</title>
+<meta name="claude:search" content="Esimese isiku 3D laskmismäng brauseris. Sa istud laua taga, sihid hiirega ja tulistad püstoliga märklaudu; uus märklaud tekib kohe, kui eelmine on maha lastud. Sarnane aim trainer'ile või shooting range'ile.">
+<link rel="icon" href="data:,">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #111; font-family: system-ui, sans-serif; }
+  canvas { display: block; }
+  #hud { position: fixed; top: 12px; left: 16px; color: #fff; font-size: 20px; text-shadow: 0 1px 4px #000; pointer-events: none; line-height: 1.4; }
+  #cross { position: fixed; top: 50%; left: 50%; width: 24px; height: 24px; margin: -12px 0 0 -12px; pointer-events: none; }
+  #cross::before, #cross::after { content: ""; position: absolute; background: #fff; box-shadow: 0 0 3px #000; }
+  #cross::before { left: 11px; top: 0; width: 2px; height: 24px; }
+  #cross::after { top: 11px; left: 0; height: 2px; width: 24px; }
+  #overlay { position: fixed; inset: 0; background: rgba(0,0,0,.65); color: #fff; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; cursor: pointer; }
+  #overlay h1 { margin: 0 0 12px; font-size: 40px; }
+  #overlay p { margin: 4px; font-size: 18px; opacity: .9; }
+  .sens { margin: 18px 0 6px; font-size: 18px; cursor: default; }
+  .sens input { display: block; width: 260px; max-width: 80vw; margin: 8px auto 0; cursor: pointer; }
+  #ovBtn { margin-top: 16px; padding: 12px 32px; font-size: 20px; border: 0; border-radius: 8px; background: #e53935; color: #fff; cursor: pointer; }
+  #ovBtn:hover { background: #ff5247; }
+  #hud .low { color: #ff6b6b; }
+  .bonus { display: block; margin-top: 12px; font-size: 17px; cursor: pointer; }
+  #overlay { overflow-y: auto; padding: 16px; box-sizing: border-box; }
+  #history { display: flex; flex-wrap: wrap; justify-content: center; gap: 32px; margin-top: 18px; font-size: 15px; text-align: left; cursor: default; }
+  #history ol { margin: 6px 0 0; padding-left: 22px; }
+  .mode { display: block; margin-top: 12px; font-size: 18px; }
+  .mode select { font-size: 17px; padding: 4px 8px; margin-left: 6px; border-radius: 6px; }
+  #ovEnd { display: none; margin-top: 10px; padding: 10px 24px; font-size: 16px; border: 0; border-radius: 8px; background: #555; color: #fff; cursor: pointer; }
+  #ovEnd:hover { background: #777; }
+  #toast { position: fixed; top: 36%; left: 50%; transform: translateX(-50%); color: #fff; font-size: 24px; font-weight: 700; text-shadow: 0 2px 6px #000; opacity: 0; transition: opacity .2s; pointer-events: none; }
+  #toast.show { opacity: 1; }
+  #toast.big { color: #ffd54a; font-size: 38px; }
+</style>
+</head>
+<body>
+<div id="hud">Aeg: <span id="time">60</span> s<span id="prog"></span><br>Punkte: <span id="score">0</span><br>Lastud: <span id="shots">0</span> &middot; Täpsus: <span id="acc">–</span></div>
+<div id="cross"></div>
+<div id="toast"></div>
+<div id="overlay">
+  <h1 id="ovTitle">🎯 Märklaudade laskmine</h1>
+  <p id="ovMsg">Sul on 60 sekundit – lase maha nii palju märklaudu kui jõuad!</p>
+  <p>Sa istud laua taga ja märklauad on ees. Hiir – sihtimine &middot; Vasak klõps – tulista &middot; Esc – paus &middot; M – heli sisse/välja</p>
+  <div class="sens">
+    <label for="sens">Hiire tundlikkus: <b id="sensVal">40%</b></label>
+    <input type="range" id="sens" min="0" max="100" step="1" value="40">
+  </div>
+  <div id="modeBox">
+    <label class="mode">Režiim:
+      <select id="mode">
+        <optgroup label="Ajaga (punktid)">
+          <option value="t30">30 sekundit</option>
+          <option value="t60" selected>60 sekundit</option>
+          <option value="t120">120 sekundit</option>
+        </optgroup>
+        <optgroup label="Kiirus (kui kiiresti?)">
+          <option value="s10">10 märklauda</option>
+          <option value="s15">15 märklauda</option>
+          <option value="s25">25 märklauda</option>
+        </optgroup>
+        <optgroup label="Treening">
+          <option value="free">Vaba treening (ilma ajata)</option>
+        </optgroup>
+      </select>
+    </label>
+    <label class="bonus"><input type="checkbox" id="bonus" checked> Täpsusboonus: keskele tabamine = 3× punkte</label>
+  </div>
+  <button id="ovBtn">Alusta</button>
+  <button id="ovEnd">Lõpeta</button>
+  <div id="history"></div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(() => {
+  // ---------- Stseen ----------
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x87b8e8);
+  scene.fog = new THREE.Fog(0x87b8e8, 30, 70);
+
+  const camera = new THREE.PerspectiveCamera(75, innerWidth / innerHeight, 0.05, 200);
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setSize(innerWidth, innerHeight);
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  document.body.appendChild(renderer.domElement);
+
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 0.9));
+  const sun = new THREE.DirectionalLight(0xffffff, 0.8);
+  sun.position.set(10, 20, 5);
+  scene.add(sun);
+
+  // Põrand ja seinad
+  const ARENA = 25;
+
+  function makeTex(w, h, draw, rx = 1, ry = 1) {
+    const c = document.createElement("canvas");
+    c.width = w; c.height = h;
+    draw(c.getContext("2d"), w, h);
+    const t = new THREE.CanvasTexture(c);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(rx, ry);
+    return t;
+  }
+  const grassTex = makeTex(128, 128, (g, w, h) => {
+    g.fillStyle = "#4f6b3a"; g.fillRect(0, 0, w, h);
+    for (let i = 0; i < 900; i++) {
+      g.fillStyle = Math.random() < 0.5 ? "#5d7d44" : "#3f5a2e";
+      g.fillRect(Math.random() * w, Math.random() * h, 2, 3);
+    }
+  }, 14, 14);
+  const brickTex = makeTex(256, 128, (g, w, h) => {
+    g.fillStyle = "#6e6a64"; g.fillRect(0, 0, w, h);
+    for (let r = 0; r < 8; r++) for (let c = -1; c < 8; c++) {
+      g.fillStyle = `hsl(${10 + Math.random() * 14},${35 + Math.random() * 15}%,${34 + Math.random() * 14}%)`;
+      g.fillRect(c * 32 + (r % 2 ? 16 : 0) + 1, r * 16 + 1, 30, 14);
+    }
+  }, 8, 4);
+  const floor = new THREE.Mesh(
+    new THREE.PlaneGeometry(ARENA * 2, ARENA * 2),
+    new THREE.MeshLambertMaterial({ map: grassTex })
+  );
+  floor.rotation.x = -Math.PI / 2;
+  scene.add(floor);
+  scene.add(new THREE.GridHelper(ARENA * 2, 50, 0x222222, 0x667755));
+
+  const wallMat = new THREE.MeshLambertMaterial({ map: brickTex });
+  [[0, -ARENA, 0], [0, ARENA, Math.PI], [-ARENA, 0, Math.PI / 2], [ARENA, 0, -Math.PI / 2]].forEach(([x, z, r]) => {
+    const w = new THREE.Mesh(new THREE.PlaneGeometry(ARENA * 2, 12), wallMat);
+    w.position.set(x, 6, z);
+    w.rotation.y = r;
+    scene.add(w);
+  });
+
+  // ---- Dekoratsioonid: kastid, tünnid, liivakotid, taevas, mäed ----
+  const side = () => (Math.random() < 0.5 ? -1 : 1);
+  const crateTex = makeTex(128, 128, (g, w, h) => {
+    g.fillStyle = "#9a6a38"; g.fillRect(0, 0, w, h);
+    g.strokeStyle = "#5a3a1a"; g.lineWidth = 3;
+    for (let y = 0; y <= h; y += 32) { g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke(); }
+    g.lineWidth = 10; g.strokeRect(5, 5, w - 10, h - 10);
+    g.lineWidth = 8; g.beginPath(); g.moveTo(10, 10); g.lineTo(w - 10, h - 10); g.stroke();
+    g.fillStyle = "#2a2a2a";
+    [[12, 12], [w - 12, 12], [12, h - 12], [w - 12, h - 12]].forEach(([x, y]) => g.fillRect(x - 3, y - 3, 6, 6));
+  });
+  const crateMat = new THREE.MeshLambertMaterial({ map: crateTex });
+  for (let i = 0; i < 12; i++) {
+    const s = 1 + Math.random() * 1.2;
+    const x = side() * (12 + Math.random() * 11), z = -2 - Math.random() * 22, ry = Math.random() * 3;
+    const b = new THREE.Mesh(new THREE.BoxGeometry(s, s, s), crateMat);
+    b.position.set(x, s / 2, z); b.rotation.y = ry; scene.add(b);
+    if (Math.random() < 0.4) {
+      const t = new THREE.Mesh(new THREE.BoxGeometry(s * 0.7, s * 0.7, s * 0.7), crateMat);
+      t.position.set(x, s + s * 0.35, z); t.rotation.y = ry + 0.4; scene.add(t);
+    }
+  }
+  const barrelCols = [0xb3392e, 0x2f5f9e, 0x3d7a3a, 0xc8a11e];
+  const ringMat = new THREE.MeshLambertMaterial({ color: 0x222222 });
+  for (let i = 0; i < 8; i++) {
+    const g = new THREE.Group();
+    g.add(new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.45, 1.2, 16), new THREE.MeshPhongMaterial({ color: barrelCols[i % 4], shininess: 40 })));
+    [-0.35, 0.35].forEach(y => {
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.455, 0.03, 6, 20), ringMat);
+      ring.rotation.x = Math.PI / 2; ring.position.y = y; g.add(ring);
+    });
+    g.position.set(side() * (11 + Math.random() * 12), 0.6, -2 - Math.random() * 22);
+    scene.add(g);
+  }
+  const bagMat = new THREE.MeshLambertMaterial({ color: 0xb59f72 });
+  for (let k = 0; k < 4; k++) {
+    const x = side() * (10 + Math.random() * 12), z = -3 - Math.random() * 20;
+    for (let row = 0; row < 3; row++) for (let j = 0; j < 4 - row; j++) {
+      const bag = new THREE.Mesh(new THREE.SphereGeometry(0.4, 8, 6), bagMat);
+      bag.scale.set(1.2, 0.5, 0.7);
+      bag.position.set(x + (j - (3 - row) / 2) * 0.9, 0.2 + row * 0.38, z);
+      scene.add(bag);
+    }
+  }
+  // Päike, pilved, mäed
+  const sunMesh = new THREE.Mesh(new THREE.SphereGeometry(6, 16, 12), new THREE.MeshBasicMaterial({ color: 0xfff3b0, fog: false }));
+  sunMesh.position.set(40, 55, -100); scene.add(sunMesh);
+  const cloudMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.92, fog: false });
+  for (let i = 0; i < 14; i++) {
+    const c = new THREE.Group();
+    for (let j = 0; j < 4; j++) {
+      const p = new THREE.Mesh(new THREE.SphereGeometry(4 + Math.random() * 3, 10, 8), cloudMat);
+      p.scale.y = 0.5; p.position.set(j * 5 - 7, Math.random() * 2, Math.random() * 3);
+      c.add(p);
+    }
+    c.position.set(-120 + Math.random() * 240, 38 + Math.random() * 20, -60 - Math.random() * 60);
+    scene.add(c);
+  }
+  const mtnMat = new THREE.MeshLambertMaterial({ color: 0x5f7a91, fog: false });
+  for (let i = 0; i < 9; i++) {
+    const h = 60 + Math.random() * 30;
+    const m = new THREE.Mesh(new THREE.ConeGeometry(25 + Math.random() * 15, h, 7), mtnMat);
+    m.position.set(-120 + i * 30 + Math.random() * 10, h / 2 - 3, -85 - Math.random() * 15);
+    scene.add(m);
+  }
+  // Silt taga seinal
+  const signTex = makeTex(512, 128, (g, w, h) => {
+    g.fillStyle = "#1f2a44"; g.fillRect(0, 0, w, h);
+    g.strokeStyle = "#ffd54a"; g.lineWidth = 8; g.strokeRect(6, 6, w - 12, h - 12);
+    g.fillStyle = "#ffd54a"; g.font = "bold 60px sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
+    g.fillText("LASKEVÕISTLUS", w / 2, h / 2 + 4);
+  });
+  const sign = new THREE.Mesh(new THREE.PlaneGeometry(14, 3.5), new THREE.MeshBasicMaterial({ map: signTex }));
+  sign.position.set(0, 8.5, -ARENA + 0.05); scene.add(sign);
+  // Kauguse märgised põrandal
+  [10, 15, 20].forEach(d => {
+    const line = new THREE.Mesh(new THREE.PlaneGeometry(30, 0.12), new THREE.MeshBasicMaterial({ color: 0xffffff }));
+    line.rotation.x = -Math.PI / 2; line.position.set(0, 0.02, -d); scene.add(line);
+    const tex = makeTex(128, 64, (g, w, h) => {
+      g.fillStyle = "#fff"; g.font = "bold 44px sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
+      g.fillText(d + " m", w / 2, h / 2);
+    });
+    const lab = new THREE.Mesh(new THREE.PlaneGeometry(3, 1.5), new THREE.MeshBasicMaterial({ map: tex, transparent: true }));
+    lab.rotation.x = -Math.PI / 2; lab.position.set(-12, 0.03, -d + 0.8); scene.add(lab);
+  });
+  // Lambipostid
+  const poleMat = new THREE.MeshLambertMaterial({ color: 0x333333 });
+  const lampMat = new THREE.MeshBasicMaterial({ color: 0xfff2b0 });
+  [[-9, -5], [9, -5], [-13, -16], [13, -16]].forEach(([x, z]) => {
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.1, 7, 8), poleMat);
+    pole.position.set(x, 3.5, z); scene.add(pole);
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.18, 0.4), lampMat);
+    head.position.set(x, 7.05, z); scene.add(head);
+  });
+
+  // ---------- Mängija ----------
+  const player = new THREE.Object3D();
+  player.position.set(0, 1.2, 0);
+  player.add(camera);
+  scene.add(player);
+
+  // Laud ja iste – mängija istub paigal
+  const tableMat = new THREE.MeshLambertMaterial({ color: 0x6b4a2b });
+  const tableTop = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.08, 1.2), tableMat);
+  tableTop.position.set(0, 0.75, -1.1);
+  scene.add(tableTop);
+  [[-1.2, -1.6], [1.2, -1.6], [-1.2, -0.6], [1.2, -0.6]].forEach(([x, z]) => {
+    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.75, 0.08), tableMat);
+    leg.position.set(x, 0.375, z);
+    scene.add(leg);
+  });
+  const seat = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.08, 0.7), tableMat);
+  seat.position.set(0, 0.5, 0.45);
+  scene.add(seat);
+
+  // ---------- Püstol ----------
+  const gun = new THREE.Group();
+  const dark = new THREE.MeshLambertMaterial({ color: 0x222222 });
+  const metal = new THREE.MeshPhongMaterial({ color: 0x70767e, shininess: 70, specular: 0x999999 });
+  const frameMat = new THREE.MeshPhongMaterial({ color: 0x2b2e33, shininess: 30 });
+  const wood = new THREE.MeshLambertMaterial({ color: 0x6b3f1f });
+  const part = (w, h, d, mat, x, y, z, rx = 0) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    m.position.set(x, y, z); m.rotation.x = rx; gun.add(m);
+  };
+  part(0.065, 0.075, 0.34, metal, 0, 0.02, 0);                 // lüliti
+  part(0.058, 0.04, 0.3, frameMat, 0, -0.035, 0.02);            // raam
+  part(0.056, 0.15, 0.075, frameMat, 0, -0.12, 0.1, -0.2);      // käepide
+  part(0.006, 0.125, 0.062, wood, 0.03, -0.12, 0.1, -0.2);      // käepideplaadid
+  part(0.006, 0.125, 0.062, wood, -0.03, -0.12, 0.1, -0.2);
+  part(0.06, 0.012, 0.082, metal, 0, -0.198, 0.123, -0.2);      // salve põhi
+  for (let i = 0; i < 6; i++) part(0.068, 0.06, 0.006, frameMat, 0, 0.02, 0.08 + i * 0.016); // soonad
+  part(0.01, 0.018, 0.015, frameMat, 0, 0.068, -0.15);          // esimene sihik
+  part(0.012, 0.016, 0.012, frameMat, -0.014, 0.067, 0.15);     // tagumine sihik
+  part(0.012, 0.016, 0.012, frameMat, 0.014, 0.067, 0.15);
+  part(0.004, 0.03, 0.07, frameMat, 0.033, 0.03, -0.01);        // väljaviskeava
+  part(0.008, 0.006, 0.06, frameMat, 0, -0.078, -0.005);        // päästikukaitse
+  part(0.008, 0.035, 0.006, frameMat, 0, -0.06, -0.035);
+  part(0.008, 0.03, 0.008, metal, 0, -0.058, 0.012, 0.3);       // päästik
+  part(0.012, 0.02, 0.012, frameMat, 0, 0.05, 0.18, 0.5);       // vasar
+  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.07, 16), frameMat);
+  barrel.rotation.x = Math.PI / 2;
+  barrel.position.set(0, 0.02, -0.2);
+  gun.add(barrel);
+  const flash = new THREE.Mesh(
+    new THREE.SphereGeometry(0.06, 8, 8),
+    new THREE.MeshBasicMaterial({ color: 0xffdd55 })
+  );
+  flash.position.z = -0.3;
+  flash.visible = false;
+  gun.add(flash);
+  const gunBase = new THREE.Vector3(0.22, -0.2, -0.45);
+  gun.position.copy(gunBase);
+  camera.add(gun);
+
+  // ---------- Märklaud ----------
+  const ringColors = [0xffffff, 0xe53935, 0xffffff, 0xfdd835];
+  let target = null;
+
+  function makeTarget() {
+    const g = new THREE.Group();
+    const R = 1.0;
+    ringColors.forEach((c, i) => {
+      const r = R * (1 - i / ringColors.length);
+      const m = new THREE.Mesh(
+        new THREE.CylinderGeometry(r, r, 0.06, 32),
+        new THREE.MeshLambertMaterial({ color: c })
+      );
+      m.rotation.x = Math.PI / 2;
+      m.position.z = i * 0.005;
+      g.add(m);
+    });
+    // Alus
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 6, 8), dark);
+    pole.position.set(0, -3, -0.1);
+    g.add(pole);
+    return g;
+  }
+
+  function spawnTarget() {
+    const t = makeTarget();
+    // Kõik märklauad on mängija ees, ühel pool
+    t.position.set(-9 + Math.random() * 18, 1.3 + Math.random() * 3.5, -(10 + Math.random() * 9));
+    t.lookAt(player.position.x, t.position.y, player.position.z);
+    t.userData.born = performance.now();
+    t.scale.setScalar(0.01);
+    scene.add(t);
+    target = t;
+  }
+
+  // ---------- Efektid ----------
+  const effects = [];
+
+  function burst(pos, color) {
+    for (let i = 0; i < 16; i++) {
+      const p = new THREE.Mesh(
+        new THREE.BoxGeometry(0.08, 0.08, 0.08),
+        new THREE.MeshBasicMaterial({ color })
+      );
+      p.position.copy(pos);
+      p.userData.v = new THREE.Vector3(
+        (Math.random() - 0.5) * 6, Math.random() * 5, (Math.random() - 0.5) * 6
+      );
+      p.userData.life = 0.8;
+      scene.add(p);
+      effects.push(p);
+    }
+  }
+
+  function popTarget(t) {
+    // Vana märklaud kukub ja kaob, uus tekib kohe
+    t.userData.falling = true;
+    t.userData.life = 0.6;
+    effects.push(t);
+  }
+
+  // ---------- Heli ----------
+  let audio;
+  function beep(freq, dur, type = "square", vol = 0.15) {
+    try {
+      audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+      const o = audio.createOscillator(), g = audio.createGain();
+      o.type = type;
+      o.frequency.setValueAtTime(freq, audio.currentTime);
+      o.frequency.exponentialRampToValueAtTime(40, audio.currentTime + dur);
+      g.gain.setValueAtTime(vol, audio.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + dur);
+      o.connect(g).connect(audio.destination);
+      o.start();
+      o.stop(audio.currentTime + dur);
+    } catch (e) {}
+  }
+
+  // ---------- Heliefektid ----------
+  let muted = false, lastTickSec = -1, noiseBuf = null;
+  function actx() {
+    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+    if (audio.state === "suspended") audio.resume();
+    return audio;
+  }
+  function tone(freq, dur, type = "sine", vol = 0.15, delay = 0, endFreq = null) {
+    if (muted) return;
+    try {
+      const a = actx(), t = a.currentTime + delay;
+      const o = a.createOscillator(), g = a.createGain();
+      o.type = type;
+      o.frequency.setValueAtTime(freq, t);
+      if (endFreq) o.frequency.exponentialRampToValueAtTime(endFreq, t + dur);
+      g.gain.setValueAtTime(vol, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+      o.connect(g).connect(a.destination);
+      o.start(t); o.stop(t + dur + 0.02);
+    } catch (e) {}
+  }
+  function noise(dur, vol, cutoff, delay = 0) {
+    if (muted) return;
+    try {
+      const a = actx(), t = a.currentTime + delay;
+      if (!noiseBuf) {
+        noiseBuf = a.createBuffer(1, a.sampleRate, a.sampleRate);
+        const d = noiseBuf.getChannelData(0);
+        for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+      }
+      const s = a.createBufferSource(), f = a.createBiquadFilter(), g = a.createGain();
+      s.buffer = noiseBuf;
+      f.type = "lowpass";
+      f.frequency.setValueAtTime(cutoff, t);
+      f.frequency.exponentialRampToValueAtTime(200, t + dur);
+      g.gain.setValueAtTime(vol, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+      s.connect(f).connect(g).connect(a.destination);
+      s.start(t); s.stop(t + dur + 0.02);
+    } catch (e) {}
+  }
+  const sfxShot = () => { noise(0.22, 0.5, 6000); tone(180, 0.15, "sine", 0.35, 0, 45); tone(1800, 0.04, "square", 0.05); };
+  const sfxHit = () => { tone(700, 0.09, "triangle", 0.2); tone(1050, 0.12, "triangle", 0.15, 0.05); noise(0.06, 0.15, 3000); };
+  const sfxBull = () => { [880, 1175, 1568, 2093].forEach((f, i) => tone(f, 0.25, "triangle", 0.2, i * 0.06)); tone(2093, 0.5, "sine", 0.12, 0.25); };
+  const sfxMiss = () => tone(2200, 0.25, "sine", 0.07, 0, 500);
+  const sfxTick = hi => tone(hi ? 1500 : 1000, 0.07, "square", hi ? 0.14 : 0.09);
+  const sfxStart = () => { tone(660, 0.12, "square", 0.1); tone(990, 0.2, "square", 0.1, 0.14); };
+  const sfxEnd = () => { tone(440, 0.35, "sawtooth", 0.16, 0, 220); tone(330, 0.5, "sawtooth", 0.16, 0.3, 110); };
+  const sfxFinish = () => [523, 659, 784].forEach((f, i) => tone(f, 0.22, "triangle", 0.18, i * 0.12));
+  const sfxRecord = () => [523, 659, 784, 1047, 784, 1047, 1319].forEach((f, i) => tone(f, 0.22, "triangle", 0.2, i * 0.11));
+
+  // ---------- Juhtimine ----------
+  let yaw = 0, pitch = 0, locked = false;
+  const GAME_TIME = 60;
+  let state = "menu"; // menu | playing | paused | over
+  let timeLeft = GAME_TIME;
+  const keys = {};
+  const overlay = document.getElementById("overlay");
+  const ovTitle = document.getElementById("ovTitle");
+  const ovMsg = document.getElementById("ovMsg");
+  const ovBtn = document.getElementById("ovBtn");
+  const slider = document.getElementById("sens");
+  const sensVal = document.getElementById("sensVal");
+
+  // Tundlikkus 0–100% (salvestatakse brauserisse)
+  let sensPct = 40;
+  try {
+    const s = localStorage.getItem("sensPct");
+    if (s !== null) sensPct = THREE.MathUtils.clamp(+s || 0, 0, 100);
+  } catch (e) {}
+  let best = 0;
+  try { best = +localStorage.getItem("bestScore") || 0; } catch (e) {}
+  slider.value = sensPct;
+  sensVal.textContent = sensPct + "%";
+  const sens = () => 0.0004 + (sensPct / 100) * 0.0044;
+  slider.addEventListener("input", () => {
+    sensPct = +slider.value;
+    sensVal.textContent = sensPct + "%";
+    try { localStorage.setItem("sensPct", sensPct); } catch (e) {}
+  });
+
+  const MODES = {
+    t30: { kind: "timed", time: 30, desc: "30 sekundit – lase maha nii palju märklaudu kui jõuad!" },
+    t60: { kind: "timed", time: 60, desc: "60 sekundit – lase maha nii palju märklaudu kui jõuad!" },
+    t120: { kind: "timed", time: 120, desc: "120 sekundit – lase maha nii palju märklaudu kui jõuad!" },
+    s10: { kind: "sprint", goal: 10, name: "10 märklauda", desc: "Lase maha 10 märklauda nii kiiresti kui võimalik!" },
+    s15: { kind: "sprint", goal: 15, name: "15 märklauda", desc: "Lase maha 15 märklauda nii kiiresti kui võimalik!" },
+    s25: { kind: "sprint", goal: 25, name: "25 märklauda", desc: "Lase maha 25 märklauda nii kiiresti kui võimalik!" },
+    free: { kind: "free", name: "Vaba treening", desc: "Treening ilma ajata – lase nii palju kui tahad. Lõpetamiseks vajuta Esc ja vali Lõpeta." }
+  };
+  const modeSel = document.getElementById("mode");
+  const modeBox = document.getElementById("modeBox");
+  const ovEnd = document.getElementById("ovEnd");
+  try {
+    const m = localStorage.getItem("mode");
+    if (m && MODES[m]) modeSel.value = m;
+  } catch (e) {}
+  let mode = MODES[modeSel.value], modeId = modeSel.value, elapsed = 0, frameTs = performance.now();
+  ovMsg.textContent = mode.desc;
+  modeSel.addEventListener("change", () => {
+    try { localStorage.setItem("mode", modeSel.value); } catch (e) {}
+    ovMsg.textContent = MODES[modeSel.value].desc;
+    renderHistory();
+  });
+
+  function statusText() {
+    if (mode.kind === "timed") return `Aega jäänud: ${Math.ceil(timeLeft)} s · Punkte: ${score}`;
+    if (mode.kind === "sprint") return `${hitCount}/${mode.goal} märklauda · ${elapsed.toFixed(1)} s`;
+    return `Aeg: ${Math.round(elapsed)} s · Punkte: ${score}`;
+  }
+
+  // Kiirusrežiimi ja vaba treeningu lõpp
+  function finishRun(t) {
+    if (state !== "playing" && state !== "paused") return;
+    state = "over";
+    const acc = shots ? Math.round((hitCount / shots) * 100) + "%" : "–";
+    let title, msg;
+    if (mode.kind === "sprint") {
+      const time = +t.toFixed(2);
+      const bk = "best_" + modeId;
+      let best = NaN;
+      try { best = parseFloat(localStorage.getItem(bk)); } catch (e) {}
+      const isBest = !(best > 0) || time < best;
+      if (isBest) { try { localStorage.setItem(bk, time); } catch (e) {} }
+      if (isBest) sfxRecord(); else sfxFinish();
+      saveResult({ mode: modeId, time, score, hits: hitCount, shots, bonus: bonusOn, t: Date.now() });
+      title = "🏁 Valmis!";
+      msg = `${mode.name}: ${time.toFixed(2)} s · ` + (isBest ? "🏆 Uus rekord!" : `Rekord: ${best.toFixed(2)} s`) + ` · Täpsus: ${acc} · Lastud: ${shots}`;
+    } else {
+      const secs = Math.round(elapsed);
+      sfxFinish();
+      saveResult({ mode: modeId, time: secs, score, hits: hitCount, shots, bonus: bonusOn, t: Date.now() });
+      title = "Treening lõppenud";
+      msg = `Aeg: ${secs} s · Punkte: ${score} · Tabamusi: ${hitCount} · Lastud: ${shots} · Täpsus: ${acc}`;
+    }
+    showOverlay(title, msg, "Mängi uuesti");
+    document.exitPointerLock();
+  }
+
+  ovEnd.addEventListener("click", () => {
+    if (state !== "paused") return;
+    if (mode.kind === "free") finishRun(elapsed);
+    else {
+      state = "menu";
+      showOverlay("🎯 Märklaudade laskmine", MODES[modeSel.value].desc, "Alusta");
+    }
+  });
+
+  const histEl = document.getElementById("history");
+  function loadHistory() {
+    try {
+      const h = JSON.parse(localStorage.getItem("history") || "[]");
+      return Array.isArray(h) ? h : [];
+    } catch (e) { return []; }
+  }
+  function saveResult(r) {
+    const h = loadHistory();
+    h.push(r);
+    try { localStorage.setItem("history", JSON.stringify(h.slice(-100))); } catch (e) {}
+  }
+  function renderHistory() {
+    const sel = modeSel.value;
+    const h = loadHistory().filter(r => (r.mode || "t60") === sel);
+    if (!h.length) { histEl.innerHTML = ""; return; }
+    const n = v => +v || 0;
+    const sprint = MODES[sel].kind === "sprint";
+    const fmt = r => `<li>${sprint ? n(r.time).toFixed(2) + " s" : n(r.score) + " p"} &middot; ${n(r.hits)}/${n(r.shots)}${sprint ? "" : " &middot; " + (r.bonus ? "3×" : "1×")} &middot; ${new Date(n(r.t)).toLocaleDateString("et-EE")}</li>`;
+    const top = [...h].sort((a, b) => sprint ? n(a.time) - n(b.time) : n(b.score) - n(a.score)).slice(0, 5);
+    const last = h.slice(-5).reverse();
+    histEl.innerHTML = `<div><b>🏆 Parimad</b><ol>${top.map(fmt).join("")}</ol></div><div><b>🕒 Viimased</b><ol>${last.map(fmt).join("")}</ol></div>`;
+  }
+  renderHistory();
+  const bonusEl = document.getElementById("bonus");
+  let bonusOn = true;
+  const toastEl = document.getElementById("toast");
+  let toastT;
+  function showToast(text, big) {
+    toastEl.textContent = text;
+    toastEl.className = big ? "big show" : "show";
+    clearTimeout(toastT);
+    toastT = setTimeout(() => (toastEl.className = ""), 700);
+  }
+
+  function showOverlay(title, msg, btn) {
+    ovTitle.textContent = title;
+    ovMsg.textContent = msg;
+    ovBtn.textContent = btn;
+    renderHistory();
+    modeBox.style.display = state === "paused" ? "none" : "";
+    ovEnd.style.display = state === "paused" ? "inline-block" : "none";
+    overlay.style.display = "flex";
+  }
+
+  function startGame() {
+    mode = MODES[modeSel.value];
+    modeId = modeSel.value;
+    score = 0; shots = 0; hitCount = 0; elapsed = 0;
+    timeLeft = mode.time || 0;
+    lastTickSec = -1;
+    sfxStart();
+    bonusOn = bonusEl.checked;
+    if (target) { scene.remove(target); target = null; }
+    spawnTarget();
+    updateHud();
+    state = "playing";
+  }
+
+  function endGame() {
+    state = "over";
+    saveResult({ mode: modeId, score, hits: hitCount, shots, bonus: bonusOn, t: Date.now() });
+    sfxEnd();
+    const bk = "best_" + modeId + (bonusOn ? "_3x" : "_1x");
+    let best = 0;
+    try { best = +localStorage.getItem(bk) || 0; } catch (e) {}
+    if (score > best) {
+      best = score;
+      try { localStorage.setItem(bk, best); } catch (e) {}
+    }
+    const acc = shots ? Math.round((hitCount / shots) * 100) + "%" : "–";
+    showOverlay("⏱️ Aeg sai läbi!", `Punkte: ${score} · Tabamusi: ${hitCount} · Lastud: ${shots} · Täpsus: ${acc} · Rekord: ${best}`, "Mängi uuesti");
+    document.exitPointerLock();
+  }
+
+  ovBtn.addEventListener("click", () => {
+    if (state !== "paused") startGame();
+    else state = "playing";
+    renderer.domElement.requestPointerLock();
+  });
+
+  document.addEventListener("pointerlockchange", () => {
+    locked = document.pointerLockElement === renderer.domElement;
+    if (locked) {
+      overlay.style.display = "none";
+    } else if (state === "playing") {
+      state = "paused";
+      showOverlay("⏸️ Paus", statusText(), "Jätka");
+    } else {
+      overlay.style.display = "flex";
+    }
+  });
+  document.addEventListener("mousemove", e => {
+    if (!locked) return;
+    yaw -= e.movementX * sens();
+    pitch -= e.movementY * sens();
+    pitch = THREE.MathUtils.clamp(pitch, -0.7, 0.9);
+    yaw = THREE.MathUtils.clamp(yaw, -1.3, 1.3);
+  });
+  addEventListener("keydown", e => {
+    keys[e.code] = true;
+    if (e.code === "KeyM") { muted = !muted; showToast(muted ? "Heli väljas" : "Heli sees", false); }
+  });
+  addEventListener("keyup", e => (keys[e.code] = false));
+
+  // ---------- Laskmine ----------
+  const raycaster = new THREE.Raycaster();
+  let score = 0, shots = 0, hitCount = 0, recoil = 0, lastShot = 0;
+  const $ = id => document.getElementById(id);
+
+  function updateHud() {
+    $("score").textContent = score;
+    $("shots").textContent = shots;
+    $("acc").textContent = shots ? Math.round((hitCount / shots) * 100) + "%" : "–";
+  }
+
+  function shoot() {
+    if (state !== "playing") return;
+    const now = performance.now();
+    if (now - lastShot < 180) return;
+    lastShot = now;
+    shots++;
+    recoil = 1;
+    flash.visible = true;
+    setTimeout(() => (flash.visible = false), 40);
+    sfxShot();
+
+    raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+    if (target) {
+      const hits = raycaster.intersectObject(target, true);
+      if (hits.length) {
+        const lp = target.worldToLocal(hits[0].point.clone());
+        const bull = Math.hypot(lp.x, lp.y) <= 0.25;
+        const pts = bull && bonusOn ? 3 : 1;
+        score += pts;
+        hitCount++;
+        if (state === "playing" && mode.kind === "sprint" && hitCount >= mode.goal) finishRun(elapsed + Math.max(0, (performance.now() - frameTs) / 1000));
+        showToast(bull ? (bonusOn ? "🎯 KESKEL! +3" : "Keskele! +1") : "+1", bull);
+        burst(hits[0].point, 0xffcc33);
+        if (bull) sfxBull(); else sfxHit();
+        popTarget(target);
+        target = null;
+        spawnTarget(); // uus märklaud tekib kohe
+      } else {
+        setTimeout(sfxMiss, 70);
+      }
+    }
+    updateHud();
+  }
+
+  addEventListener("mousedown", e => { if (locked && e.button === 0) shoot(); });
+
+  // ---------- Tsükkel ----------
+  const clock = new THREE.Clock();
+
+  function animate() {
+    requestAnimationFrame(animate);
+    const dt = Math.min(clock.getDelta(), 0.05);
+
+    // Taimer
+    frameTs = performance.now();
+    if (state === "playing" && locked) {
+      elapsed += dt;
+      const tEl = $("time");
+      const pEl = $("prog");
+      if (mode.kind === "timed") {
+        timeLeft -= dt;
+        tEl.textContent = Math.max(0, Math.ceil(timeLeft));
+        tEl.classList.toggle("low", timeLeft <= 10);
+        const sec = Math.ceil(timeLeft);
+        if (sec !== lastTickSec) {
+          lastTickSec = sec;
+          if (sec <= 10 && sec > 0) sfxTick(sec <= 3);
+        }
+        pEl.textContent = "";
+        if (timeLeft <= 0) endGame();
+      } else {
+        tEl.textContent = elapsed.toFixed(mode.kind === "sprint" ? 2 : 0);
+        tEl.classList.remove("low");
+        pEl.textContent = mode.kind === "sprint" ? ` · ${hitCount}/${mode.goal}` : "";
+      }
+    }
+
+    // Pööramine
+    player.rotation.y = yaw;
+    camera.rotation.x = pitch;
+
+
+    // Püstoli tagasilöök
+    recoil = Math.max(0, recoil - dt * 8);
+    gun.position.set(gunBase.x, gunBase.y + recoil * 0.02, gunBase.z + recoil * 0.1);
+    gun.rotation.x = recoil * 0.25;
+
+    // Märklaua sisenemisanimatsioon
+    if (target) {
+      const k = Math.min(1, (performance.now() - target.userData.born) / 250);
+      target.scale.setScalar(Math.max(0.01, k));
+    }
+
+    // Efektid ja kukkuvad märklauad
+    for (let i = effects.length - 1; i >= 0; i--) {
+      const o = effects[i];
+      o.userData.life -= dt;
+      if (o.userData.falling) {
+        o.rotation.x -= dt * 4;
+        o.position.y -= dt * 4;
+      } else {
+        o.userData.v.y -= 12 * dt;
+        o.position.addScaledVector(o.userData.v, dt);
+      }
+      if (o.userData.life <= 0) {
+        scene.remove(o);
+        effects.splice(i, 1);
+      }
+    }
+
+    renderer.render(scene, camera);
+  }
+
+  addEventListener("resize", () => {
+    camera.aspect = innerWidth / innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(innerWidth, innerHeight);
+  });
+
+  spawnTarget();
+  updateHud();
+  animate();
+})();
+</script>
+</body>
+</html>
